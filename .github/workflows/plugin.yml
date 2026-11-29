@@ -54,18 +54,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PLUGIN_DISTRIBUTION_APPROVED: ${{ vars.PLUGIN_DISTRIBUTION_APPROVED }}
-          PLUGIN_SIGNING_MODE: ${{ vars.PLUGIN_SIGNING_MODE }}
+          SIGNING_KEY_CONFIGURED: ${{ secrets.PLUGIN_SIGNING_KEY != '' }}
         run: |
-          test "$PLUGIN_DISTRIBUTION_APPROVED" = true || { echo 'Set PLUGIN_DISTRIBUTION_APPROVED=true to enable releases.' >&2; exit 1; }
-          case "$PLUGIN_SIGNING_MODE" in
-            ''|local|github) ;;
-            *) echo 'PLUGIN_SIGNING_MODE must be local or github.' >&2; exit 1 ;;
-          esac
+          if [[ "$SIGNING_KEY_CONFIGURED" != true && "$PLUGIN_DISTRIBUTION_APPROVED" != true ]]; then
+            echo 'Configure PLUGIN_SIGNING_KEY for automatic releases, or approve locally signed drafts.' >&2
+            exit 1
+          fi
           sdk=./node_modules/@wusing-ktv/song-source-sdk/release.cjs
           last=$(node "$sdk" baseline)
           node -e 'require(process.argv[1]).checkNext(process.argv[2], process.argv[3])' "$sdk" "$GITHUB_REF_NAME" "$last"
           draft=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -r --arg tag "$GITHUB_REF_NAME" 'any(.[][]; .tag_name == $tag and .draft)')
-          if [[ "$PLUGIN_SIGNING_MODE" == github && "$draft" == false ]]; then
+          if [[ "$draft" == false && "$SIGNING_KEY_CONFIGURED" == true ]]; then
             echo 'build=true' >> "$GITHUB_OUTPUT"
           fi
       - name: Build the three signed iGeba packages
@@ -88,5 +87,5 @@ jobs:
       - name: Verify the complete signed draft and publish
         env:
           GH_TOKEN: ${{ github.token }}
-          PLUGIN_DISTRIBUTION_APPROVED: ${{ vars.PLUGIN_DISTRIBUTION_APPROVED }}
+          PLUGIN_DISTRIBUTION_APPROVED: ${{ secrets.PLUGIN_SIGNING_KEY != '' && 'true' || vars.PLUGIN_DISTRIBUTION_APPROVED }}
         run: node node_modules/@wusing-ktv/song-source-sdk/release.cjs publish

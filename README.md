@@ -88,9 +88,9 @@ npx.cmd --no-install ktv-song-source verify dist\qa-01\igeba-local.ktvsp <公钥
 ```
 
 ### 正式发布与目录更新
-- **本地正式签名**：使用发布者私钥生成正式包。此方式不需要把私钥上传至 GitHub：
+- **本地正式签名**：使用 i歌霸自己的发布私钥，放在本仓库根目录中已被 Git 忽略的 `plugin-signing-key.pem`，无需把私钥上传至 GitHub：
   ```powershell
-  npm.cmd run build:release -- path\to\publisher.pem dist\release-v1.0.0 v1.0.0
+  npm.cmd run build:release -- .\plugin-signing-key.pem dist\release-v1.0.0 v1.0.0
   ```
 - **更新本地目录快照**（可选）：如需基于新的曲库快照重建 `src/assets/catalog.sqlite.gz`，可运行：
   ```powershell
@@ -99,10 +99,10 @@ npx.cmd --no-install ktv-song-source verify dist\qa-01\igeba-local.ktvsp <公钥
 
 ### GitHub Actions 自动发布
 
-`.github/workflows/plugin.yml` 在推送和 PR 时运行测试并打包三个 QA 版本。正式发布前，在 GitHub 的 `plugin-release` Environment 中将部署限制为可信的 `v*` 标签，并设置变量 `PLUGIN_DISTRIBUTION_APPROVED=true`。
+`.github/workflows/plugin.yml` 在推送和 PR 时运行测试并打包三个 QA 版本。正式发布前，在 GitHub 的 `plugin-release` Environment 中将部署限制为可信的 `v*` 标签，并限制发版标签的创建权限。
 
-- **推标签自动签名发布**：确认允许托管签名后，设置 Environment 变量 `PLUGIN_SIGNING_MODE=github` 和 Environment Secret `PLUGIN_SIGNING_KEY`（与 `release.json` 指纹匹配的 PEM 私钥）。推送 `v1.0.0` 后，工作流自动签名在线版、本地版和合并版，创建 Release 草稿，核验后发布。
-- **本地签名后自动发布**：不设置 `PLUGIN_SIGNING_MODE`，将本地签好的三个 `.ktvsp` 上传至同名标签的 Release 草稿。若标签已经推送，上传后重跑工作流，再由工作流校验和发布。已有草稿时，工作流不会覆盖其附件。
+- **推标签自动签名发布**：确认允许托管签名和分发后，在 `plugin-release` 中设置 Environment Secret `PLUGIN_SIGNING_KEY`（本仓库的 PEM 原文，指纹须匹配 `release.json`）。推送 `v1.0.0` 后，工作流自动签名在线版、本地版和合并版，创建 Release 草稿，核验后发布。
+- **本地签名后自动发布**：不上传私钥，改为设置变量 `PLUGIN_DISTRIBUTION_APPROVED=true`，并将本地签好的三个 `.ktvsp` 上传至同名标签的 Release 草稿。若标签已经推送，上传后重跑工作流，再由工作流校验和发布。已有草稿时，工作流不会覆盖其附件。
 
 私钥不要提交到仓库；更换发布者指纹会阻止已安装的旧签名插件原地升级。首个正式版本为 `v1.0.0`，以后使用递增的 `vMAJOR.MINOR.PATCH` 标签。
 
