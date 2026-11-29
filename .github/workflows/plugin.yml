@@ -1,0 +1,92 @@
+name: Test, package and release iGeba
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts && npm test
+      - name: Build all three QA packages without a publisher key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(node node_modules/@wusing-ktv/song-source-sdk/release.cjs baseline)
+          export WUSING_LAST_RELEASE_TAG="$base"
+          key="$RUNNER_TEMP/igeba-qa.pem"
+          trap 'rm -f -- "$key"' EXIT
+          npx --no-install ktv-song-source keygen "$key"
+          npm run build:all -- "$key" "$RUNNER_TEMP/igeba-qa"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && vars.PLUGIN_DISTRIBUTION_APPROVED == 'true'
+        with:
+          name: igeba-qa-${{ github.sha }}
+          path: ${{ runner.temp }}/igeba-qa/*.ktvsp
+          if-no-files-found: error
+          retention-days: 5
+  publish:
+    needs: check
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && github.event_name != 'pull_request' && !github.event.deleted
+    runs-on: ubuntu-latest
+    environment: plugin-release
+    concurrency: publish-igeba
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Check release policy and existing draft
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_DISTRIBUTION_APPROVED: ${{ vars.PLUGIN_DISTRIBUTION_APPROVED }}
+          PLUGIN_SIGNING_MODE: ${{ vars.PLUGIN_SIGNING_MODE }}
+        run: |
+          test "$PLUGIN_DISTRIBUTION_APPROVED" = true || { echo 'Set PLUGIN_DISTRIBUTION_APPROVED=true to enable releases.' >&2; exit 1; }
+          case "$PLUGIN_SIGNING_MODE" in
+            ''|local|github) ;;
+            *) echo 'PLUGIN_SIGNING_MODE must be local or github.' >&2; exit 1 ;;
+          esac
+          sdk=./node_modules/@wusing-ktv/song-source-sdk/release.cjs
+          last=$(node "$sdk" baseline)
+          node -e 'require(process.argv[1]).checkNext(process.argv[2], process.argv[3])' "$sdk" "$GITHUB_REF_NAME" "$last"
+          draft=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -r --arg tag "$GITHUB_REF_NAME" 'any(.[][]; .tag_name == $tag and .draft)')
+          if [[ "$PLUGIN_SIGNING_MODE" == github && "$draft" == false ]]; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the three signed iGeba packages
+        if: steps.release.outputs.build == 'true'
+        env:
+          PLUGIN_SIGNING_KEY: ${{ secrets.PLUGIN_SIGNING_KEY }}
+        run: |
+          test -n "$PLUGIN_SIGNING_KEY" || { echo 'Configure the PLUGIN_SIGNING_KEY secret.' >&2; exit 1; }
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/igeba-publisher.XXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$PLUGIN_SIGNING_KEY" > "$key"
+          unset PLUGIN_SIGNING_KEY
+          npm run build:release -- "$key" "$RUNNER_TEMP/igeba-release" "$GITHUB_REF_NAME"
+      - name: Create the release draft
+        if: steps.release.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/igeba-release"/igeba-{local,online,combined}.ktvsp --verify-tag --draft --generate-notes
+      - name: Verify the complete signed draft and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_DISTRIBUTION_APPROVED: ${{ vars.PLUGIN_DISTRIBUTION_APPROVED }}
+        run: node node_modules/@wusing-ktv/song-source-sdk/release.cjs publish

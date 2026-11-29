@@ -1,0 +1,22 @@
+{
+  "id": "org.wusing.igeba-pilot",
+  "name": "i歌霸",
+  "publisher": "WuSing (not i歌霸)",
+  "minSdk": 6,
+  "maxSdk": 6,
+  "entry": "index.js",
+  "catalogAsset": "assets/catalog.sqlite.gz",
+  "capabilities": ["search", "prepare", "settings", "singers", "charts"],
+  "settingsMenu": { "title": "登录", "value": "未登录" },
+  "singerCategories": [
+    { "label": "大陆男", "area": "大陆", "type": "男" },
+    { "label": "大陆女", "area": "大陆", "type": "女" },
+    { "label": "港台男", "area": "港台", "type": "男" },
+    { "label": "港台女", "area": "港台", "type": "女" },
+    { "label": "组合", "type": "组合", "photoWall": true },
+    { "label": "欧美", "area": "欧美", "photoWall": true },
+    { "label": "日韩", "area": "日韩", "photoWall": true },
+    { "label": "中国组合", "area": "中国", "type": "组合", "photoWall": false },
+    { "label": "外国组合", "area": "外国", "type": "组合", "photoWall": false }
+  ]
+}

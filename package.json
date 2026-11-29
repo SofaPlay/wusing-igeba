@@ -1,0 +1,12 @@
+{
+  "name": "wusing-igeba-pilot",
+  "private": true,
+  "engines": { "node": ">=18" },
+  "dependencies": { "@wusing-ktv/song-source-sdk": "file:wusing-ktv-song-source-sdk-9.0.0.tgz" },
+  "scripts": {
+    "build": "node src/build.cjs",
+    "build:all": "node src/build.cjs --all",
+    "build:release": "node src/build.cjs --release",
+    "test": "node --test src/pilot.test.cjs"
+  }
+}
