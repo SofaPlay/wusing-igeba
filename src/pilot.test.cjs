@@ -119,6 +119,42 @@ test('guest song search uses the built-in request shape and keeps string IDs acr
   assert.deepEqual(pilot.calls.map(call => call.params.Page.PageNo), [1, 2]);
 });
 
+test('address throttling is returned to the source queue once, never for a denied song right', () => {
+  for (const status of [403, 429]) {
+    const pilot = setup(() => ({ status, body: '', retryAfter: '90' }));
+    assert.deepEqual(pilot.run('prepare', { trackId: '20051647' }), { httpError: status, retryAfter: '90' });
+    assert.equal(pilot.calls.length, 1);
+    assert.equal(pilot.calls[0].params.UserId, 0);
+  }
+  assert.ok(!manifest.capabilities.includes('offlineSaving'));
+  const denied = setup(() => ok({ Rights: { Code: 403 } }));
+  assert.throws(() => denied.run('prepare', { trackId: '20051274' }), /未授予/);
+  assert.equal(denied.calls.length, 1);
+  const expired = setup(() => ({ status: 403, body: 'Session expired', retryAfter: '90' }));
+  assert.throws(() => expired.run('prepare', { trackId: '20051274' }), /重新登录/);
+  assert.equal(expired.calls.length, 1);
+  const interrupted = setup(() => ({ status: 0, body: '', transientError: true }));
+  assert.deepEqual(interrupted.run('prepare', { trackId: '20051647' }), { transientError: true });
+  assert.equal(interrupted.calls.length, 1);
+  assert.equal(interrupted.calls[0].reportTransientErrors, true);
+});
+
+test('iGeba itself decides which transport failures need a fresh address after sixty seconds', () => {
+  assert.equal(manifest.mediaRetry, true);
+  const pilot = setup();
+  const retry = { retry: true, cooldownSeconds: 60 };
+  for (const status of [403, 408, 429, 500, 502, 503, 504]) {
+    assert.deepEqual(pilot.run('onMediaFailure', { kind: 'http', status, reason: '' }), retry);
+  }
+  assert.deepEqual(pilot.run('onMediaFailure', { kind: 'http', status: 403, reason: 'Forbidden:Url Expired' }), retry);
+  assert.deepEqual(pilot.run('onMediaFailure', { kind: 'network', transient: true }), retry);
+  for (const failure of [{ kind: 'network', transient: false }, { kind: 'http', status: 401 },
+    { kind: 'http', status: 403, reason: 'Session expired' }, { kind: 'http', status: 403, reason: '登录状态已失效' }, { kind: 'http', status: 404 }]) {
+    assert.deepEqual(pilot.run('onMediaFailure', failure), { retry: false });
+  }
+  assert.equal(pilot.calls.length, 0);
+});
+
 test('guest media lookup enforces rights and returns bounded HTTP or HTTPS media only', () => {
   let response = ok({ Rights: { Code: '0' }, VoiceChannel: '2', FileUrl: 'http://media.example.test/track.mkv?opaque=value' });
   const pilot = setup(call => {

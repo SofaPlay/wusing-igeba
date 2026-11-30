@@ -41,6 +41,7 @@
 ### 3. 点歌馆、歌手分类与播放
 - **歌手分类浏览**：支持按「大陆男」「大陆女」「港台男」「港台女」「组合」「欧美」「日韩」「中国组合」「外国组合」分类浏览歌手与歌曲。
 - **点播与权限**：点播时自动获取可用播放地址并配合宿主边下边播或加载播放；当前插件仅提供在线点播授权，不提供离线保存能力。
+- **限流重试**：`src/index.js` 的 `onMediaFailure` 决定哪些错误重试、等多久。取址或读取媒体收到 `403`（含地址过期）、`429` 等临时错误时，插件要求至少等 60 秒；业务明确未授予播放权时不重试。宿主只上报错误、遵守更长的 `Retry-After`，并在到期后为本源启动一首，不影响其他歌源。旧宿主或未实现此回调的旧版插件不会启用此策略。
 
 ---
 
@@ -53,7 +54,7 @@
    - 合并版：`https://github.com/OWNER/REPO/releases/latest/download/igeba-combined.ktvsp`
    - 纯在线版：`https://github.com/OWNER/REPO/releases/latest/download/igeba-online.ktvsp`
    - 纯本地版：`https://github.com/OWNER/REPO/releases/latest/download/igeba-local.ktvsp`
-4. 在确认页面核对插件名称、版本与发布者信息后确认安装，随后在歌源列表开启「启用」即可使用。
+4. 在确认页面核对插件名称、版本与发布者信息后确认安装。支持此默认设置的吾唱宿主会自动开启正式包的「启用」「用于搜索」和「用于歌手」。旧版宿主需要在 i歌霸详情手动开启；已经安装的插件保留原有设置。
 
 > [!TIP]
 > 请使用 `releases/latest/download/...` 或具体版本号的附件直链，不要填写 Release 网页地址或需要登录的临时附件链接。

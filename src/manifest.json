@@ -7,6 +7,7 @@
   "entry": "index.js",
   "catalogAsset": "assets/catalog.sqlite.gz",
   "capabilities": ["search", "prepare", "settings", "singers", "charts"],
+  "mediaRetry": true,
   "settingsMenu": { "title": "登录", "value": "未登录" },
   "singerCategories": [
     { "label": "大陆男", "area": "大陆", "type": "男" },

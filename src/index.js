@@ -26,6 +26,10 @@ function intValue(value) {
     return typeof value === 'string' && /^-?\d{1,16}$/.test(value) ? Number(value) : value;
 }
 
+function expiredLogin(detail) {
+    return typeof detail === 'string' && /\bsession (?:has )?expired\b|\bnot logged in\b|(?:会话|登录)(?:状态)?已?(?:失效|过期)|请重新登录/i.test(detail);
+}
+
 function cleanText(value, limit) {
     return typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g, '').trim().slice(0, limit) : '';
 }
@@ -89,6 +93,7 @@ function post(api, session, command, params, address) {
     };
     var guestCatalog = !session && !address && (command === 'GET_SONGS' || command === 'GET_PACGS');
     if (guestCatalog) request.timeoutMs = 1500;
+    if (address) request.reportTransientErrors = true;
     var response;
     try {
         response = api.request(JSON.stringify(request));
@@ -99,6 +104,13 @@ function post(api, session, command, params, address) {
         response = api.request(JSON.stringify(request));
     }
     var result = JSON.parse(response);
+    if (address && result.status === 0 && result.transientError === true) return { transientError: true };
+    if (address && validInteger(result.status, 400, 599)) {
+        if (result.status === 403 && expiredLogin(result.body)) throw new Error('i歌霸登录已失效，请重新登录');
+        var failure = { httpError: result.status };
+        if (typeof result.retryAfter === 'string' && result.retryAfter.length <= 128) failure.retryAfter = result.retryAfter;
+        return failure;
+    }
     if (result.status !== 200) throw new Error('i歌霸接口请求失败');
     var payload = JSON.parse(result.body);
     if (!payload || typeof payload !== 'object' || intValue(payload.Result) < 0) throw new Error('i歌霸服务拒绝请求');
@@ -265,9 +277,17 @@ function chartSongs(input, api) {
     return songPage(input, api, { Package: { Type: 4, Id: input.chartId } });
 }
 
+function onMediaFailure(failure) {
+    var retry = failure.kind === 'network' ? failure.transient === true :
+        failure.kind === 'http' && !expiredLogin(failure.reason) && [403, 408, 429, 500, 502, 503, 504].indexOf(failure.status) >= 0;
+    return retry ? { retry: true, cooldownSeconds: 60 } : { retry: false };
+}
+
 function prepare(input, api) {
     if (typeof input.trackId !== 'string' || !trackPattern.test(input.trackId)) throw new Error('无效的源内曲目 ID');
-    var payload = post(api, activeSession(api), 'GET_SONGADDR', { SongNumber: input.trackId }, true).payload;
+    var result = post(api, activeSession(api), 'GET_SONGADDR', { SongNumber: input.trackId }, true);
+    if (result.httpError || result.transientError) return result;
+    var payload = result.payload;
     var code = intValue(payload.Rights && payload.Rights.Code);
     if (code !== 0 && code !== 1) throw new Error('i歌霸未授予此曲播放权限');
     var url = checkedUrl(payload.FileUrl);
