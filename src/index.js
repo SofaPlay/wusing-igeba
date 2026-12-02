@@ -3,6 +3,7 @@
 var endpoint = 'https://app.ige8.net';
 var trackPattern = /^\d{1,16}$/;
 var confirmedVocalLayouts = { songs: {}, voiceChannels: {} };
+var onlineCursorPaging = true;
 
 function vocalLayout(trackId, channel) {
     var code = intValue(channel);
@@ -117,55 +118,103 @@ function post(api, session, command, params, address) {
     return { payload: payload, cookies: result.setCookie };
 }
 
-function track(row) {
+function track(row, chartSlot) {
     var number = row && row.SongNumber;
     var id = typeof number === 'string' || validInteger(number, 0, 9007199254740991) ? String(number) : '';
     var title = row && cleanText(row.SongName, 200);
-    if (!trackPattern.test(id) || !title) throw new Error('i歌霸返回无效曲目');
-    return { trackId: id, title: title, singer: cleanText(row.SingerName, 160),
+    if (!trackPattern.test(id) || !title) {
+        if (!chartSlot) throw new Error('i歌霸返回无效曲目');
+        if (!trackPattern.test(id)) return { trackId: chartSlot, id: null, title: title || '曲目资料缺失',
+            singer: cleanText(row && row.SingerName, 160), playability: 'unavailable' };
+    }
+    return { trackId: id, title: title || '曲号 ' + id, singer: cleanText(row.SingerName, 160),
         language: cleanText(row.LanguageName, 32), version: cleanText(row.Version, 100), vocalLayout: vocalLayout(id, row.VoiceChannel) };
 }
 
-function windowed(input, maxPageSize, load, map) {
-    var offset = input.offset;
+function windowed(input, maxPageSize, load, map, ranked) {
+    var offset = input.offset == null ? 0 : input.offset;
     var limit = input.limit;
     if (!validInteger(offset, 0, 2147483647) || !validInteger(limit, 0, 128)) throw new Error('无效分页参数');
-    var size = limit > 0 && limit <= maxPageSize && offset % limit === 0 ? limit : maxPageSize;
-    var page = Math.floor(offset / size);
-    var total = null;
+    var cursorMode = Object.prototype.hasOwnProperty.call(input, 'cursor');
+    var cursor = input.cursor == null ? '1:0' : input.cursor;
+    var cursorPattern = ranked ? /^\d{1,6}:\d{1,3}(?::\d{1,7})?$/ : /^\d{1,6}:\d{1,3}$/;
+    if (cursorMode && (typeof cursor !== 'string' || !cursorPattern.test(cursor) || !limit)) throw new Error('无效分页游标');
+    var parts = cursorMode ? cursor.split(':') : [1, 0];
+    var page = Number(parts[0]);
+    var skip = Number(parts[1]);
+    var before = parts[2] == null ? (page - 1) * maxPageSize : Number(parts[2]);
+    if (!page || skip >= maxPageSize || before > 1000000) throw new Error('无效分页游标');
+    function nextCursor(number, position, preceding) {
+        return number + ':' + position + (ranked ? ':' + preceding : '');
+    }
+    function mapped(wire, index) {
+        var row = map(wire, before + index + 1);
+        if (ranked) row.rank = before + index + 1;
+        return row;
+    }
     var rows = [];
+    var hasMore;
+    var seen = Object.create(null);
     do {
-        var payload = load({ PageNo: page + 1, PageSize: size });
-        if (!Array.isArray(payload.List)) throw new Error('i歌霸未返回列表');
+        var payload = load({ PageNo: page, PageSize: maxPageSize });
+        if (!Array.isArray(payload.List) || payload.List.length > maxPageSize) throw new Error('i歌霸未返回有效列表');
         var count = intValue(payload.Page && payload.Page.RecordCount);
         if (!validInteger(count, 0, 1000000)) count = intValue(payload.Count);
-        if (count == null) count = payload.List.length;
-        if (!validInteger(count, 0, 1000000) || (total !== null && total !== count)) throw new Error('i歌霸返回无效分页');
-        total = count;
-        var start = page * size;
-        var skip = Math.max(0, offset - start);
-        rows = rows.concat(payload.List.slice(skip, skip + limit - rows.length).map(map));
-        if (payload.List.length < Math.min(size, Math.max(0, total - start))) throw new Error('i歌霸返回不完整分页');
+        var maxPages = Math.ceil(1000000 / maxPageSize);
+        var pageCount = intValue(payload.Page && payload.Page.PageCount);
+        if (!validInteger(pageCount, 0, maxPages)) pageCount = validInteger(count, 0, 1000000) ? Math.ceil(count / maxPageSize) : null;
+        hasMore = pageCount === null ? payload.List.length === maxPageSize : page < pageCount;
+        if (cursorMode) {
+            var end = skip + limit;
+            rows = payload.List.slice(skip, end).map(function (wire, index) { return mapped(wire, skip + index); });
+            if (end < payload.List.length) return { rows: rows, hasMore: true, nextCursor: nextCursor(page, end, before) };
+            return { rows: rows, hasMore: hasMore, nextCursor: hasMore ? nextCursor(page + 1, 0, before + payload.List.length) : null };
+        }
+        payload.List.map(mapped).forEach(function (row) {
+            var id = row.trackId || row.singerId;
+            if (ranked || !seen[id]) rows.push(row);
+            if (!ranked) seen[id] = true;
+        });
+        before += payload.List.length;
         page++;
-    } while (rows.length < limit && offset + rows.length < total);
-    return { rows: rows, total: total };
+        if (page > maxPages && hasMore) throw new Error('i歌霸返回无效分页');
+    } while (hasMore);
+    return { rows: rows.slice(offset, offset + limit), total: rows.length };
 }
 
-function songPage(input, api, filter) {
+function directoryPage(key, page) {
+    var result = {};
+    result[key] = page.rows;
+    if (page.total != null) result.total = page.total;
+    else { result.hasMore = page.hasMore; result.nextCursor = page.nextCursor; }
+    return result;
+}
+
+function songPage(input, api, filter, ranked) {
     var session = activeSession(api);
     var page = windowed(input, 50, function (page) {
         return post(api, session, 'GET_SONGS', { Filter: filter, Page: page }, false).payload;
-    }, track);
-    return { songs: page.rows, total: page.total };
+    }, function (wire, rank) {
+        return track(wire, ranked ? 'chart-slot:' + filter.Package.Id + ':' + rank : null);
+    }, ranked);
+    return directoryPage('songs', page);
 }
 
 function readCatalog(input, api, query) {
     if (query.collection !== 'charts') {
-        query.offset = input.offset;
+        query.offset = input.offset == null ? Number(input.cursor || 0) : input.offset;
         query.limit = input.limit;
     }
     var page = JSON.parse(api.queryCatalog(JSON.stringify(query)));
-    if (query.collection === 'songs') page.songs.forEach(function (song) { song.vocalLayout = vocalLayout(song.trackId); });
+    if (query.collection === 'songs') page.songs.forEach(function (song, index) {
+        song.vocalLayout = vocalLayout(song.trackId);
+        if (query.chartId) song.rank = query.offset + index + 1;
+    });
+    if (Object.prototype.hasOwnProperty.call(input, 'cursor') && query.collection !== 'charts') {
+        var next = query.offset + page[query.collection].length;
+        page.hasMore = next < page.total;
+        page.nextCursor = page.hasMore ? String(next) : null;
+    }
     return page;
 }
 
@@ -191,10 +240,15 @@ function search(input, api) {
         if (input.language && input.language !== '全部') query.language = input.language;
         return readCatalog(input, api, query);
     }
-    if (!text) return { songs: [], total: 0 };
+    if (!text) return Object.prototype.hasOwnProperty.call(input, 'cursor') ? { songs: [], total: 0, hasMore: false, nextCursor: null } : { songs: [], total: 0 };
     var filter = {};
     filter[input.singerOnly ? 'Singer' : 'Name'] = text;
-    return songPage(input, api, filter);
+    var page = songPage(input, api, filter);
+    if (Object.prototype.hasOwnProperty.call(input, 'cursor')) page.songs = page.songs.filter(function (row) {
+        if (input.language && input.language !== '全部' && input.language !== row.language) return false;
+        return input.singerOnly || input.exactTitle == null || (row.title.toLowerCase() === text.toLowerCase()) === input.exactTitle;
+    });
+    return page;
 }
 
 function singer(row) {
@@ -227,26 +281,47 @@ function singers(input, api) {
     var filter = { PYCode: '', Tag: '', Sex: type, Region: '' };
     if (query) filter.Name = query;
     var session = activeSession(api);
-    var page = windowed(input, 128, function (page) {
+    function load(page) {
         return post(api, session, 'GET_PACGS', { PackageType: 1, Filter: filter, Page: page }, false).payload;
-    }, singer);
-    return { singers: page.rows, total: page.total };
+    }
+    if (!query && !Object.prototype.hasOwnProperty.call(input, 'cursor') && input.limit && input.offset % input.limit === 0) {
+        var first = load({ PageNo: input.offset / input.limit + 1, PageSize: input.limit });
+        var count = intValue(first.Page && first.Page.RecordCount);
+        if (!validInteger(count, 0, 1000000)) count = intValue(first.Count);
+        if (!validInteger(count, 0, 1000000)) count = first.List.length;
+        if (Array.isArray(first.List) && first.List.length === Math.min(input.limit, Math.max(0, count - input.offset))) {
+            return { singers: first.List.map(singer), total: count };
+        }
+    }
+    var page = windowed(input, 128, load, singer);
+    return directoryPage('singers', page);
 }
 
 function singerSongs(input, api) {
     var id = input.singerId;
-    if (localDirectory(input)) {
-        var query = { collection: 'songs' };
-        if (id) query.singerId = id;
-        else if (input.name) query.singerEquals = input.name;
-        else return { songs: [], total: 0 };
-        return readCatalog(input, api, query);
+    if (!id) {
+        var name = (input.name || '').trim().toLowerCase();
+        var choices = [];
+        var offset = 0;
+        if (!name) return { songs: [], total: 0 };
+        do {
+            var batch = singers({ query: input.name, offset: offset, limit: 128, catalogMode: input.catalogMode }, api);
+            choices = choices.concat(batch.singers.filter(function (entry) {
+                return entry.name.trim().toLowerCase() === name;
+            }));
+            offset += batch.singers.length;
+            if (!batch.singers.length && offset < batch.total) throw new Error('i歌霸歌手分页无效');
+        } while (offset < batch.total);
+        if (choices.length !== 1) {
+            var result = { songs: [], total: 0 };
+            if (choices.length) result.singerChoices = choices;
+            if (Object.prototype.hasOwnProperty.call(input, 'cursor')) { result.hasMore = false; result.nextCursor = null; }
+            return result;
+        }
+        id = choices[0].singerId;
     }
-    if (!id && input.name) {
-        var candidates = singers({ query: input.name, offset: 0, limit: 24 }, api).singers;
-        var match = candidates.filter(function (entry) { return entry.name.toLowerCase() === input.name.trim().toLowerCase(); })[0];
-        if (!match) return { songs: [], total: 0 };
-        id = match.singerId;
+    if (localDirectory(input)) {
+        return readCatalog(input, api, { collection: 'songs', singerId: id });
     }
     if (typeof id !== 'string' || !packagePattern.test(id)) throw new Error('无效歌手编号');
     return songPage(input, api, { Package: { Type: 1, Id: id } });
@@ -274,7 +349,7 @@ function charts(input, api) {
 function chartSongs(input, api) {
     if (typeof input.chartId !== 'string' || !packagePattern.test(input.chartId)) throw new Error('无效榜单编号');
     if (localDirectory(input)) return readCatalog(input, api, { collection: 'songs', chartId: input.chartId });
-    return songPage(input, api, { Package: { Type: 4, Id: input.chartId } });
+    return songPage(input, api, { Package: { Type: 4, Id: input.chartId } }, true);
 }
 
 function onMediaFailure(failure) {
@@ -284,6 +359,7 @@ function onMediaFailure(failure) {
 }
 
 function prepare(input, api) {
+    if (typeof input.trackId === 'string' && input.trackId.indexOf('chart-slot:') === 0) return { httpError: 404 };
     if (typeof input.trackId !== 'string' || !trackPattern.test(input.trackId)) throw new Error('无效的源内曲目 ID');
     var result = post(api, activeSession(api), 'GET_SONGADDR', { SongNumber: input.trackId }, true);
     if (result.httpError || result.transientError) return result;

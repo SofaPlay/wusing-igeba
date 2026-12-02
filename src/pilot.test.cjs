@@ -79,7 +79,8 @@ test('the plugin owns all local query selection without contacting the online se
     { collection: 'songs', titleEquals: '精确匹配', offset: 0, limit: 10 },
     { collection: 'singers', text: 'GS', fields: ['name', 'initials', 'pinyin'], areas: ['大陆', '港台', '中国'], type: '男', offset: 0, limit: 10 },
     { collection: 'songs', singerId: '11', offset: 0, limit: 10 },
-    { collection: 'songs', singerEquals: '歌手', offset: 0, limit: 10 },
+    { collection: 'singers', text: '歌手', fields: ['name', 'initials', 'pinyin'], offset: 0, limit: 128 },
+    { collection: 'songs', singerId: '11', offset: 0, limit: 10 },
     { collection: 'charts' },
     { collection: 'songs', chartId: 'hot', offset: 12, limit: 10 }
   ]);
@@ -117,6 +118,71 @@ test('guest song search uses the built-in request shape and keeps string IDs acr
     trackId: '0000000000000047', title: '歌曲', singer: '歌手', language: '国语', version: 'Live', vocalLayout: { fallbackTracks }
   });
   assert.deepEqual(pilot.calls.map(call => call.params.Page.PageNo), [1, 2]);
+});
+
+test('a 49-row tenth page and an empty middle page do not hide matches or shift the next upstream page', () => {
+  const pilot = setup(({ params }) => {
+    const { PageNo, PageSize } = params.Page;
+    assert.equal(PageSize, 50);
+    const length = PageNo === 10 ? 49 : PageNo === 12 ? 0 : 50;
+    const List = Array.from({ length }, (_, i) => ({ ...fixtureTrack, SongNumber: String(PageNo * 100 + i),
+      SongName: i < (PageNo === 1 ? 6 : PageNo === 11 ? 1 : 0) ? '歌曲' : '同名变体' }));
+    return ok({ Page: { RecordCount: 1000, PageCount: 20 }, List });
+  });
+  let cursor = null;
+  const ids = [];
+  for (let page = 1; page <= 20; page++) {
+    const result = pilot.search('歌曲', { limit: 50, cursor, exactTitle: true });
+    if (page === 1) assert.equal(result.songs.length, 6);
+    if (page === 10 || page === 12) assert.equal(result.songs.length, 0);
+    assert.equal(result.hasMore, page < 20);
+    ids.push(...result.songs.map(row => row.trackId));
+    cursor = result.nextCursor;
+  }
+  assert.deepEqual(ids, ['100', '101', '102', '103', '104', '105', '1100']);
+  assert.deepEqual(pilot.calls.map(call => call.params.Page.PageNo), Array.from({ length: 20 }, (_, i) => i + 1));
+  const legacy = pilot.search('歌曲', { offset: 499, limit: 2 });
+  assert.equal(legacy.total, 949);
+  assert.deepEqual(legacy.songs.map(row => row.trackId), ['1100', '1101']);
+});
+
+test('same-name singers keep separate IDs and selection only calls the chosen package', () => {
+  const pilot = setup(({ command, params }) => command === 'GET_PACGS' ? ok({ Count: 3, List: [
+    { SingerId: 'a2', SingerName: '歌手' }, { SingerId: 'b7', SingerName: '歌手' }, { SingerId: 'a3', SingerName: '歌手组合' },
+  ] }) : ok({ Count: 1, List: [{ ...fixtureTrack, SongNumber: params.Filter.Package.Id === 'a2' ? '222' : '777' }] }));
+  const input = { name: '歌手', cursor: null, limit: 24 };
+  const result = pilot.run('singerSongs', input);
+  assert.deepEqual(result.songs, []);
+  assert.equal(result.hasMore, false);
+  assert.deepEqual(result.singerChoices.map(row => row.singerId), ['a2', 'b7']);
+  assert.equal(pilot.calls.length, 1);
+  assert.equal(pilot.run('singerSongs', { ...input, singerId: 'b7' }).songs[0].trackId, '777');
+  assert.deepEqual(pilot.calls.at(-1).params.Filter.Package, { Type: 1, Id: 'b7' });
+});
+
+test('chart ranks count original rows across short and empty pages, including repeated recordings', () => {
+  const lists = [['41', '42', '41'], [], [null, '45']];
+  const pilot = setup(({ params }) => {
+    assert.deepEqual(params.Filter.Package, { Type: 4, Id: 'chart1' });
+    return ok({ Page: { PageCount: 3 }, List: lists[params.Page.PageNo - 1].map(SongNumber => SongNumber && ({ ...fixtureTrack, SongNumber })) });
+  });
+  const request = { chartId: 'chart1', limit: 2 };
+  const expected = [['41', 1], ['42', 2], ['41', 3], ['chart-slot:chart1:4', 4], ['45', 5]];
+  let cursor = null;
+  const rows = [];
+  do {
+    const page = pilot.run('chartSongs', { ...request, cursor });
+    rows.push(...page.songs.map(song => [song.trackId, song.rank]));
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.deepEqual(rows, expected);
+  const legacy = pilot.run('chartSongs', { ...request, offset: 2 });
+  assert.equal(legacy.total, 5);
+  assert.deepEqual(legacy.songs.map(song => [song.trackId, song.rank]), expected.slice(2, 4));
+  assert.deepEqual([legacy.songs[1].id, legacy.songs[1].playability], [null, 'unavailable']);
+  const before = pilot.calls.length;
+  assert.deepEqual(pilot.run('prepare', { trackId: legacy.songs[1].trackId }), { httpError: 404 });
+  assert.equal(pilot.calls.length, before);
 });
 
 test('address throttling is returned to the source queue once, never for a denied song right', () => {
@@ -322,15 +388,16 @@ test('only the public SDK is needed to sign the plugin and its local catalog', (
   assert.equal(plugin.manifest.id, 'org.wusing.igeba-pilot');
   assert.equal(plugin.manifest.buildCommit, 'local');
   assert.equal(plugin.manifest.versionCode, 1);
-  assert.equal(plugin.manifest.minSdk, 6);
-  assert.equal(plugin.manifest.maxSdk, 6);
+  assert.equal(plugin.manifest.minSdk, 11);
+  assert.equal(plugin.manifest.maxSdk, 11);
+  assert.equal(plugin.manifest.mediaStartIntervalSeconds, 60);
   assert.deepEqual([...plugin.entries.keys()].sort(), [manifest.catalogAsset, 'index.js', 'manifest.json']);
   const database = zlib.gunzipSync(plugin.entries.get(manifest.catalogAsset));
   assert.equal(database.subarray(0, 16).toString('ascii'), 'SQLite format 3\0');
   assert.ok(database.length <= 24 * 1024 * 1024);
   assert.ok(bundle.length <= 5 * 1024 * 1024);
   assert.ok(!bundle.includes(fixtureCookie) && !bundle.includes(fixturePassword));
-  const oldSdk = { ...manifest, minSdk: 5 };
+  const oldSdk = { ...manifest, minSdk: 5, capabilities: manifest.capabilities.filter(cap => cap !== 'cursorPaging') };
   assert.throws(() => createPackage({ ...entries, 'manifest.json': JSON.stringify(oldSdk) }, key.pem), /catalog asset/);
   const { catalogAsset, ...withoutCatalog } = manifest;
   assert.throws(() => createPackage({ ...entries, 'manifest.json': JSON.stringify(withoutCatalog) }, key.pem), /too large/);
@@ -357,7 +424,7 @@ test('publication requires a complete same-tag same-signer release set, not QA a
   const files = Object.entries(config.assets).map(([name, variant]) => {
     const bytes = buildVariant(key.pem, variant, version);
     const result = verifyPackage(bytes, key.fingerprint);
-    assert.equal(result.manifest.minSdk, variant === 'local' ? 9 : 6);
+    assert.equal(result.manifest.minSdk, 11);
     assert.equal(result.entries.has(manifest.catalogAsset), variant !== 'online');
     if (variant === 'online') assert.ok(bytes.length < 128 * 1024);
     return { name, state: 'uploaded', size: bytes.length, bytes };

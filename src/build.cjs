@@ -13,7 +13,6 @@ function buildVariant(key, variant, version) {
   if (!Object.values(release.assets).includes(variant)) throw new Error('Choose local, online or combined');
   const manifest = { ...require('./manifest.json'), ...version, catalogVariant: variant };
   if (variant === 'online') delete manifest.catalogAsset;
-  if (variant === 'local') manifest.minSdk = manifest.maxSdk = 9;
   const entries = {
     'manifest.json': JSON.stringify(manifest),
     'index.js': bundleScript(fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8'), undefined, variant)

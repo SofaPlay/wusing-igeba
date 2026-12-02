@@ -4,6 +4,7 @@ node_modules/
 *.apk
 /*.tgz
 !/wusing-ktv-song-source-sdk-9.0.0.tgz
+!/wusing-ktv-song-source-sdk-11.0.0.tgz
 
 *.pem
 *.key
