@@ -4,6 +4,7 @@
 
 - **适用宿主**：吾唱 WuSing（支持独立歌源插件的电视端版本）
 - **版本说明**：本插件采用独立仓库维护，首次正式发布版本为 `v1.0.0`
+- **项目仓库**：[SofaPlay/wusing-igeba](https://github.com/SofaPlay/wusing-igeba)
 
 ---
 
@@ -53,10 +54,10 @@
 ### 在电视端安装插件
 1. 若使用的是**已预装本插件**的吾唱安装包，首次打开默认已启用，无需手动下载安装。
 2. 如需通过直链安装，请前往 **「设置 → 歌源与存储 → 歌源 → 安装歌源插件」**（试用第三方未预置信任的自签包需先开启「插件开发者模式」）。
-3. 输入公开 Release 的直链地址（以 GitHub Release 为例，将 `OWNER/REPO` 替换为实际仓库路径）：
-   - 合并版：`https://github.com/OWNER/REPO/releases/latest/download/igeba-combined.ktvsp`
-   - 纯在线版：`https://github.com/OWNER/REPO/releases/latest/download/igeba-online.ktvsp`
-   - 纯本地版：`https://github.com/OWNER/REPO/releases/latest/download/igeba-local.ktvsp`
+3. 复制所需规格的下载链接地址，将完整 URL 填入电视端：
+   - [合并版（igeba-combined.ktvsp）](../../releases/latest/download/igeba-combined.ktvsp)
+   - [纯在线版（igeba-online.ktvsp）](../../releases/latest/download/igeba-online.ktvsp)
+   - [纯本地版（igeba-local.ktvsp）](../../releases/latest/download/igeba-local.ktvsp)
 4. 在确认页面核对插件名称、版本与发布者信息后确认安装。支持此默认设置的吾唱宿主会自动开启正式包的「启用」「用于搜索」和「用于歌手」。旧版宿主需要在 i歌霸详情手动开启；已经安装的插件保留原有设置。
 
 > [!TIP]
