@@ -1,12 +1,19 @@
 {
   "name": "wusing-igeba-pilot",
   "private": true,
-  "engines": { "node": ">=18" },
-  "dependencies": { "@wusing-ktv/song-source-sdk": "file:wusing-ktv-song-source-sdk-11.0.0.tgz" },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@wusing-ktv/song-source-sdk": "file:wusing-ktv-song-source-sdk-13.0.0.tgz"
+  },
   "scripts": {
     "build": "node src/build.cjs",
     "build:all": "node src/build.cjs --all",
     "build:release": "node src/build.cjs --release",
-    "test": "node --test src/pilot.test.cjs"
+    "test": "node --test src/pilot.test.cjs",
+    "market:validate": "node node_modules/@wusing-ktv/song-source-sdk/market.cjs validate",
+    "market:publish": "node node_modules/@wusing-ktv/song-source-sdk/market.cjs publish",
+    "market:metadata": "node node_modules/@wusing-ktv/song-source-sdk/market.cjs metadata"
   }
 }

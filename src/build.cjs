@@ -2,8 +2,9 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { createPackage, verifyPackage, developmentVersion, releaseVersion } = require('@wusing-ktv/song-source-sdk');
-const release = require('../release.json');
+const { createPackage, verifyPackage, developmentVersion } = require('@wusing-ktv/song-source-sdk');
+const { config, taggedVersion } = require('@wusing-ktv/song-source-sdk/market.cjs');
+const release = config(path.join(__dirname, '..'));
 
 function bundleScript(script, vocalLayouts = require('./vocal-layouts.json'), variant = 'combined') {
   return script + '\ndirectoryVariant = ' + JSON.stringify(variant) + ';\nconfirmedVocalLayouts = ' + JSON.stringify(vocalLayouts) + ';\n';
@@ -28,7 +29,7 @@ function run(args) {
     throw new Error('Usage: build <QA.pem> <output.ktvsp> [variant] | build:all <QA.pem> <directory> | build:release <publisher.pem> <directory> <vX.Y.Z>');
   }
   const official = mode === '--release';
-  const version = official ? releaseVersion(option) : developmentVersion(path.join(__dirname, '..'));
+  const version = official ? taggedVersion(option) : developmentVersion(path.join(__dirname, '..'));
   const key = fs.readFileSync(keyFile);
   const files = mode === '--single' ? [[output, option || 'combined']] :
     Object.entries(release.assets).map(([name, variant]) => [path.join(output, name), variant]);

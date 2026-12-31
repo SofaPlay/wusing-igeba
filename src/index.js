@@ -1,6 +1,6 @@
 'use strict';
 
-var endpoint = 'https://app.ige8.net';
+var endpoint = 'http://app.ige8.net';
 var trackPattern = /^\d{1,16}$/;
 var confirmedVocalLayouts = { songs: {}, voiceChannels: {} };
 var onlineCursorPaging = true;
@@ -88,26 +88,17 @@ function post(api, session, command, params, address) {
     }
     if (command !== 'DO_LOGIN') params.UserId = session ? session.userId : 0;
     var request = {
-        url: endpoint + path, method: 'POST', bodyFormat: 'form', httpsOnly: true, followRedirects: false,
+        url: endpoint + path, method: 'POST', bodyFormat: 'form', httpsOnly: false, followRedirects: false,
         headers: headers,
         body: 'VER=' + (address ? '10.0' : '6') + '&CMD=' + command + '&PARAMS=' + encodeURIComponent(JSON.stringify(params)).replace(/%20/g, '+')
     };
     var guestCatalog = !session && !address && (command === 'GET_SONGS' || command === 'GET_PACGS');
     if (guestCatalog) request.timeoutMs = 1500;
     if (address) request.reportTransientErrors = true;
-    var response;
-    try {
-        response = api.request(JSON.stringify(request));
-    } catch (error) {
-        if (!guestCatalog) throw error;
-        request.url = request.url.replace(/^https:/, 'http:');
-        request.httpsOnly = false;
-        response = api.request(JSON.stringify(request));
-    }
-    var result = JSON.parse(response);
+    var result = JSON.parse(api.request(JSON.stringify(request)));
     if (address && result.status === 0 && result.transientError === true) return { transientError: true };
     if (address && validInteger(result.status, 400, 599)) {
-        if (result.status === 403 && expiredLogin(result.body)) throw new Error('i歌霸登录已失效，请重新登录');
+        if (result.status === 403 && expiredLogin(result.body)) return loginFailure(session);
         var failure = { httpError: result.status };
         if (typeof result.retryAfter === 'string' && result.retryAfter.length <= 128) failure.retryAfter = result.retryAfter;
         return failure;
@@ -358,26 +349,39 @@ function onMediaFailure(failure) {
     return retry ? { retry: true, cooldownSeconds: 60 } : { retry: false };
 }
 
+function loginFailure(session) {
+    return { httpError: 401, userMessage: session ? 'i歌霸登录已失效，请重新登录后点歌' : 'i歌霸返回「未登录」，未提供播放地址。可前往「设置 → 歌源 → i歌霸 → i歌霸账号」登录后重试。' };
+}
+
 function prepare(input, api) {
     if (typeof input.trackId === 'string' && input.trackId.indexOf('chart-slot:') === 0) return { httpError: 404 };
     if (typeof input.trackId !== 'string' || !trackPattern.test(input.trackId)) throw new Error('无效的源内曲目 ID');
-    var result = post(api, activeSession(api), 'GET_SONGADDR', { SongNumber: input.trackId }, true);
+    var session = activeSession(api);
+    var result = post(api, session, 'GET_SONGADDR', { SongNumber: input.trackId }, true);
     if (result.httpError || result.transientError) return result;
     var payload = result.payload;
     var code = intValue(payload.Rights && payload.Rights.Code);
-    if (code !== 0 && code !== 1) throw new Error('i歌霸未授予此曲播放权限');
     var url = checkedUrl(payload.FileUrl);
+    var allowed = code === 0 || code === 1;
+    var reason = payload.Rights && payload.Rights.Reason;
+    if ((!allowed || !url) && (reason === '未登录' || expiredLogin(reason))) return loginFailure(session);
+    if (!allowed) throw new Error('i歌霸未授予此曲播放权限');
     if (!url) throw new Error('i歌霸未提供媒体地址');
     var channel = intValue(payload.VoiceChannel);
     return { url: url, range: 'bounded', voiceChannel: validInteger(channel, 0, 255) ? channel : 0,
-        vocalLayout: vocalLayout(input.trackId, channel),
-        expiresAtMillis: Date.now() + 120000 };
+        vocalLayout: vocalLayout(input.trackId, channel) };
+}
+
+function getAccount(input, api) {
+    var session = activeSession(api);
+    return { account: session ? { name: session.nickname } : null };
 }
 
 function settings(input, api) {
     var status = '';
-    var dismiss = false;
+    var outcome = 'unchanged';
     if (input.event === 'login') {
+        outcome = 'failed';
         var account = (input.values.account || '').trim();
         var password = input.values.password || '';
         if (!account || !password || account.length > 256 || password.length > 256) status = '请输入有效的账号和密码。';
@@ -389,8 +393,7 @@ function settings(input, api) {
                 var id = intValue(user && user.UserId);
                 if (!(intValue(result.payload.Code) > 0) || !validInteger(id, 1, 9007199254740991)) throw new Error('登录失败');
                 api.setSession(JSON.stringify({ userId: id, nickname: cleanText(user.NickName, 100) || 'i歌霸用户', cookies: cookiesFor(result.cookies) }));
-                status = '登录成功。';
-                dismiss = true;
+                outcome = 'updated';
             } catch (error) {
                 status = '登录失败，请核对账号、密码和网络。';
             }
@@ -398,18 +401,20 @@ function settings(input, api) {
     } else if (input.event === 'logout') {
         api.setSession(null);
         status = '已退出，恢复游客访问。';
-        dismiss = true;
+        outcome = 'updated';
     }
     var session = activeSession(api);
+    var showForm = !session || input.event === 'switch' || outcome === 'failed';
     var children = [
-        { type: 'label', text: '登录仅在本次运行有效；不登录也可使用游客目录与可播曲目。' },
-        { type: 'label', text: session ? '已登录：' + session.nickname : '游客 · 未登录' }
+        { type: 'label', text: session ? '已登录 · ' + session.nickname : '游客 · 未登录' }
     ];
-    if (session) children.push({ type: 'button', key: 'logout', text: '退出登录', action: 'logout' });
-    else children.push({ type: 'input', key: 'account', text: 'i歌霸账号' },
+    if (showForm) children.push({ type: 'input', key: 'account', text: 'i歌霸账号' },
         { type: 'password', key: 'password', text: '密码（不保存）' },
         { type: 'button', key: 'login', text: '登录', action: 'login' });
+    else children.push({ type: 'button', key: 'switch', text: '账号密码换号', action: 'switch' },
+        { type: 'button', key: 'logout', text: '退出登录', action: 'logout' });
     if (status) children.push({ type: 'label', text: status });
-    return { type: 'column', children: children, dismiss: dismiss,
-        menu: session ? { title: '登录信息', value: '已登录：' + session.nickname } : { title: '登录', value: '未登录' } };
+    children.push({ type: 'label', text: '登录在本次运行期间有效。' });
+    return { type: 'column', children: children, actionResult: { status: outcome },
+        menu: { title: 'i歌霸账号', value: session ? '已登录 · ' + session.nickname : '未登录' } };
 }

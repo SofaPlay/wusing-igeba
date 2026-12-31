@@ -9,7 +9,7 @@
   "capabilities": ["search", "prepare", "settings", "singers", "charts", "cursorPaging"],
   "mediaRetry": true,
   "mediaStartIntervalSeconds": 60,
-  "settingsMenu": { "title": "登录", "value": "未登录" },
+  "settingsMenu": { "title": "i歌霸账号", "value": "未登录" },
   "singerCategories": [
     { "label": "大陆男", "area": "大陆", "type": "男" },
     { "label": "大陆女", "area": "大陆", "type": "女" },

@@ -38,9 +38,10 @@
 
 ### 2. 游客使用与账号登录
 - **免登录游客点歌**：无需登录即可直接使用搜索、歌手目录、榜单浏览以及允许游客播放的曲目。
-- **账号登录界面**：在歌源详情页点击 **「登录」** 弹出表单，使用遥控器输入 i歌霸 账号与密码（密码全程掩码显示）。
-- **登录状态展示**：登录成功后弹窗自动关闭，原「登录」行变为 **「登录信息 · 已登录：昵称」**；再次点开可查看当前登录状态，或点击 **「退出登录」** 恢复游客访问。
+- **账号登录界面**：在歌源详情页打开 **「i歌霸账号」**，直接输入账号与密码，密码以掩码显示。
+- **登录状态展示**：登录成功后页面显示当前昵称，可选择「账号密码换号」或「退出登录」。换号成功前保留原账号，按「返回」关闭账号页。
 - **隐私与会话说明**：插件不会把密码或登录凭据写入本地磁盘，登录状态仅在当前运行期间保留；退出登录、停用、更新插件或重启应用后需重新登录。
+- **联网协议**：目录、登录和取址使用 HTTP，账号密码和会话 Cookie 在这些请求中以明文传输。
 
 ### 3. 点歌馆、歌手分类与播放
 - **歌手分类浏览**：支持按「大陆男」「大陆女」「港台男」「港台女」「组合」「欧美」「日韩」「中国组合」「外国组合」分类浏览歌手与歌曲。
@@ -106,7 +107,7 @@ npx.cmd --no-install ktv-song-source verify dist\qa-01\igeba-local.ktvsp <公钥
 
 `.github/workflows/plugin.yml` 在推送和 PR 时运行测试并打包三个 QA 版本。正式发布前，在 GitHub 的 `plugin-release` Environment 中将部署限制为可信的 `v*` 标签，并限制发版标签的创建权限。
 
-- **推标签自动签名发布**：确认允许托管签名和分发后，在 `plugin-release` 中设置 Environment Secret `PLUGIN_SIGNING_KEY`（本仓库的 PEM 原文，指纹须匹配 `release.json`）。推送 `v1.0.0` 后，工作流自动签名在线版、本地版和合并版，创建 Release 草稿，核验后发布。
+- **推标签自动签名发布**：确认允许托管签名和分发后，在 `plugin-release` 中设置 Environment Secret `PLUGIN_SIGNING_KEY`（本仓库的 PEM 原文，指纹须匹配 `market.json`）。推送 `v1.0.0` 后，工作流自动签名在线版、本地版和合并版，创建 Release 草稿，核验后发布。
 - **本地签名后自动发布**：不上传私钥，改为设置变量 `PLUGIN_DISTRIBUTION_APPROVED=true`，并将本地签好的三个 `.ktvsp` 上传至同名标签的 Release 草稿。若标签已经推送，上传后重跑工作流，再由工作流校验和发布。已有草稿时，工作流不会覆盖其附件。
 
 私钥不要提交到仓库；更换发布者指纹会阻止已安装的旧签名插件原地升级。首个正式版本为 `v1.0.0`，以后使用递增的 `vMAJOR.MINOR.PATCH` 标签。
@@ -124,6 +125,12 @@ wusing-igeba/
 │   ├── export-catalog.py          # 本地 SQLite 曲库快照导出脚本
 │   ├── pilot.test.cjs             # 插件单元测试
 │   └── assets/catalog.sqlite.gz   # 内置离线曲库快照（合并版/本地版使用）
-├── release.json                   # 插件 ID、发布者指纹与发布包名映射
+├── market.json                   # 市场资料、发布者指纹与附件映射
 └── package.json                   # 依赖与构建脚本定义
 ```
+
+## 插件市场发布
+
+在仓库根目录维护 `market.json` 和 `market/`。用 Node.js 24 执行 `npm ci`、`npm run market:validate`。配置 GitHub Variable `WUSING_SERVER_URL`、Secret `WUSING_SERVER_TOKEN` 和签包 Secret `PLUGIN_SIGNING_KEY`。正式标签 `vX.Y.Z` 与公开测试标签 `vX.Y.Z-beta.N` 发布后，工作流向市场上传同一批签名附件。
+
+在 Actions 中选择 `publish` 并填入已有标签可补发，选择 `metadata` 可仅更新资料。命令行使用 `npm run market:publish -- --version X.Y.Z --dir <安装包目录>`。

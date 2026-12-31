@@ -1,0 +1,23 @@
+{
+  "$schema": "./node_modules/@wusing-ktv/song-source-sdk/market.schema.json",
+  "schemaVersion": 1,
+  "slug": "igeba",
+  "type": "song-source",
+  "summary": "按需选择在线、本地或合并曲库，支持歌曲与歌手检索。",
+  "author": "WuSing",
+  "tags": [
+    "本地曲库"
+  ],
+  "platforms": [
+    "tv",
+    "server"
+  ],
+  "release": {
+    "fingerprint": "7128931410ae3936300b20977b254f3b1c25609c03e196fb07a1b7c27514055e",
+    "assets": {
+      "igeba-local.ktvsp": "local",
+      "igeba-online.ktvsp": "online",
+      "igeba-combined.ktvsp": "combined"
+    }
+  }
+}

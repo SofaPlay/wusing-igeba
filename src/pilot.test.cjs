@@ -99,10 +99,10 @@ test('ordinary song titles search with no pilot prefix', () => {
 test('guest song search uses the built-in request shape and keeps string IDs across pages', () => {
   const songs = Array.from({ length: 55 }, (_, index) => ({ ...fixtureTrack, SongNumber: String(index).padStart(16, '0') }));
   const pilot = setup(call => {
-    assert.equal(call.url, 'https://app.ige8.net/cloud.php');
+    assert.equal(call.url, 'http://app.ige8.net/cloud.php');
     assert.equal(call.method, 'POST');
     assert.equal(call.bodyFormat, 'form');
-    assert.equal(call.httpsOnly, true);
+    assert.equal(call.httpsOnly, false);
     assert.equal(call.followRedirects, false);
     assert.deepEqual({ Cookie: call.headers.Cookie, UserId: call.params.UserId }, guest);
     assert.equal(call.command, 'GET_SONGS');
@@ -197,7 +197,10 @@ test('address throttling is returned to the source queue once, never for a denie
   assert.throws(() => denied.run('prepare', { trackId: '20051274' }), /未授予/);
   assert.equal(denied.calls.length, 1);
   const expired = setup(() => ({ status: 403, body: 'Session expired', retryAfter: '90' }));
-  assert.throws(() => expired.run('prepare', { trackId: '20051274' }), /重新登录/);
+  expired.api.setSession(JSON.stringify({ userId: 23, cookies: [] }));
+  const expiredFailure = expired.run('prepare', { trackId: '20051274' });
+  assert.equal(expiredFailure.httpError, 401);
+  assert.match(expiredFailure.userMessage, /重新登录/);
   assert.equal(expired.calls.length, 1);
   const interrupted = setup(() => ({ status: 0, body: '', transientError: true }));
   assert.deepEqual(interrupted.run('prepare', { trackId: '20051647' }), { transientError: true });
@@ -222,18 +225,25 @@ test('iGeba itself decides which transport failures need a fresh address after s
 });
 
 test('guest media lookup enforces rights and returns bounded HTTP or HTTPS media only', () => {
-  let response = ok({ Rights: { Code: '0' }, VoiceChannel: '2', FileUrl: 'http://media.example.test/track.mkv?opaque=value' });
+  let response = ok({ Rights: { Code: '0', Reason: '未登录' }, VoiceChannel: '2', FileUrl: 'http://media.example.test/track.mkv?opaque=value' });
   const pilot = setup(call => {
-    assert.equal(call.url, 'https://app.ige8.net/telnet.php');
+    assert.equal(call.url, 'http://app.ige8.net/telnet.php');
+    assert.equal(call.httpsOnly, false);
+    assert.equal(call.followRedirects, false);
+    assert.equal(call.headers.Cookie, undefined);
     assert.equal(call.command, 'GET_SONGADDR');
     assert.equal(call.version, '10.0');
     assert.deepEqual(call.params, { SongNumber: fixtureTrack.SongNumber, UserId: 0 });
     return response;
   });
   const input = { trackId: fixtureTrack.SongNumber };
-  const { expiresAtMillis, ...media } = pilot.run('prepare', input);
-  assert.ok(expiresAtMillis > Date.now());
+  const media = pilot.run('prepare', input);
   assert.deepEqual(media, { url: 'http://media.example.test/track.mkv?opaque=value', range: 'bounded', voiceChannel: 2, vocalLayout: { fallbackTracks } });
+  response = ok({ Rights: { Code: 0, Reason: '未登录' }, FileUrl: '' });
+  const failure = pilot.run('prepare', input);
+  assert.equal(failure.httpError, 401);
+  assert.match(failure.userMessage, /i歌霸账号.*登录/);
+  assert.deepEqual(pilot.run('onMediaFailure', { kind: 'http', status: 401 }), { retry: false });
   for (const invalid of ['', 'https://name@cdn.example.test/a', 'file:///a', 'https://cdn.example.test/a#b']) {
     response = ok({ Rights: { Code: 1 }, FileUrl: invalid });
     assert.throws(() => pilot.run('prepare', input), /未提供媒体/);
@@ -270,15 +280,17 @@ test('verified per-ID positions survive every directory and take precedence over
   assert.deepEqual(pilot.run('prepare', { trackId: '72' }).vocalLayout, { tracks: fallbackTracks, fallbackTracks });
 });
 
-test('account login sends credentials only to the fixed HTTPS service, renders no secrets and is isolated', () => {
+test('account login sends credentials to the fixed HTTP service, renders no secrets and is isolated', () => {
+  let failedSwitch = false;
   const pilot = setup(call => {
     if (call.command === 'DO_LOGIN') {
-      assert.equal(call.url, 'https://app.ige8.net/telnet.php');
+      assert.equal(call.url, 'http://app.ige8.net/telnet.php');
       assert.equal(call.followRedirects, false);
-      assert.equal(call.httpsOnly, true);
+      assert.equal(call.httpsOnly, false);
       assert.equal(call.headers.Cookie, undefined);
       assert.equal(call.params.UserName, 'fixture-user');
       assert.equal(call.params.Password, fixturePassword);
+      if (failedSwitch) return ok({ Code: '-1' });
       return ok({ Code: '1', UserInfo: { UserId: '23', NickName: '测试昵称' } }, [
         fixtureCookie + '; Path=/; Secure; HttpOnly',
         'telnet=only-telnet; Path=/telnet.php; Secure',
@@ -287,28 +299,45 @@ test('account login sends credentials only to the fixed HTTPS service, renders n
       ]);
     }
     if (call.command === 'GET_SONGADDR') {
+      assert.equal(call.url, 'http://app.ige8.net/telnet.php');
+      assert.equal(call.httpsOnly, false);
+      assert.equal(call.followRedirects, false);
       assert.equal(call.headers.Cookie, fixtureCookie + '; telnet=only-telnet');
       return ok({ Rights: { Code: 0 }, FileUrl: 'https://cdn.example.test/track.mkv' });
     }
     return ok({ Count: 0, List: [] });
   });
   const guestPage = pilot.settings();
+  assert.deepEqual(pilot.run('getAccount', {}), { account: null });
   assert.match(JSON.stringify(guestPage), /游客/);
   assert.deepEqual(guestPage.menu, manifest.settingsMenu);
-  assert.equal(guestPage.dismiss, false);
+  assert.equal(guestPage.actionResult.status, 'unchanged');
+  assert.ok(!guestPage.children.some(control => control.style === 'segments'));
   assert.ok(guestPage.children.some(control => control.type === 'password'));
   assert.ok(!guestPage.children.some(control => control.action === 'logout'));
   assert.equal(pilot.calls.length, 0);
   const loginPage = pilot.settings('login', { account: ' fixture-user ', password: fixturePassword });
-  assert.equal(loginPage.dismiss, true);
-  assert.deepEqual(loginPage.menu, { title: '登录信息', value: '已登录：测试昵称' });
+  assert.equal(loginPage.actionResult.status, 'updated');
+  assert.ok(!loginPage.dismiss);
+  assert.deepEqual(loginPage.menu, { title: 'i歌霸账号', value: '已登录 · 测试昵称' });
+  assert.deepEqual(pilot.run('getAccount', {}), { account: { name: '测试昵称' } });
   const rendered = JSON.stringify(loginPage);
   assert.ok(!rendered.includes(fixtureCookie) && !rendered.includes(fixturePassword) && !rendered.includes('fixture-user'));
   assert.ok(!pilot.api.getSession().includes(fixturePassword));
   const accountPage = pilot.settings();
-  assert.equal(accountPage.dismiss, false);
+  assert.equal(accountPage.actionResult.status, 'unchanged');
   assert.ok(!accountPage.children.some(control => ['input', 'password'].includes(control.type)));
   assert.ok(accountPage.children.some(control => control.action === 'logout'));
+  assert.ok(!accountPage.children.some(control => control.style === 'segments'));
+  const switchPage = pilot.settings(accountPage.children.find(control => control.key === 'switch').action);
+  assert.ok(switchPage.children.some(control => control.type === 'password'));
+  assert.ok(switchPage.children.some(control => control.text === '已登录 · 测试昵称'));
+  const existingSession = pilot.api.getSession();
+  failedSwitch = true;
+  const rejected = pilot.settings('login', { account: 'fixture-user', password: fixturePassword });
+  assert.equal(rejected.actionResult.status, 'failed');
+  assert.ok(rejected.children.some(control => control.type === 'password'));
+  assert.equal(pilot.api.getSession(), existingSession);
   pilot.search('sample');
   assert.equal(pilot.calls.at(-1).params.UserId, 23);
   assert.equal(pilot.calls.at(-1).headers.Cookie, fixtureCookie);
@@ -316,9 +345,11 @@ test('account login sends credentials only to the fixed HTTPS service, renders n
   assert.equal(pilot.calls.at(-1).params.UserId, 23);
   assert.match(JSON.stringify(setup().settings()), /游客/);
   const logoutPage = pilot.settings('logout');
-  assert.equal(logoutPage.dismiss, true);
+  assert.equal(logoutPage.actionResult.status, 'updated');
+  assert.ok(!logoutPage.dismiss);
   assert.deepEqual(logoutPage.menu, manifest.settingsMenu);
   assert.equal(pilot.api.getSession(), null);
+  assert.deepEqual(pilot.run('getAccount', {}), { account: null });
   pilot.search('sample');
   assert.deepEqual({ Cookie: pilot.calls.at(-1).headers.Cookie, UserId: pilot.calls.at(-1).params.UserId }, guest);
 });
@@ -326,11 +357,11 @@ test('account login sends credentials only to the fixed HTTPS service, renders n
 test('failed account login returns a generic message without saving or echoing credentials', () => {
   const pilot = setup(() => ok({ Code: -1, Reason: fixturePassword }, [fixtureCookie]));
   const empty = pilot.settings('login');
-  assert.equal(empty.dismiss, false);
+  assert.equal(empty.actionResult.status, 'failed');
   assert.deepEqual(empty.menu, manifest.settingsMenu);
   assert.equal(pilot.calls.length, 0);
   const rejected = pilot.settings('login', { account: 'fixture-user', password: fixturePassword });
-  assert.equal(rejected.dismiss, false);
+  assert.equal(rejected.actionResult.status, 'failed');
   assert.deepEqual(rejected.menu, manifest.settingsMenu);
   const rendered = JSON.stringify(rejected);
   assert.match(rendered, /登录失败/);
@@ -360,23 +391,26 @@ test('guest singers and ranks are mapped with independent package IDs and playab
   assert.equal(pilot.run('chartSongs', { chartId: '009', offset: 0, limit: 8 }).songs[0].trackId, fixtureTrack.SongNumber);
 });
 
-test('only a guest directory request can fall back to HTTP on a transport failure', () => {
+test('iGeba makes a single HTTP request per operation on a transport failure', () => {
   const pilot = setup(call => {
+    assert.equal(call.httpsOnly, false);
+    assert.equal(call.followRedirects, false);
+    const path = ['DO_LOGIN', 'GET_SONGADDR'].includes(call.command) ? 'telnet.php' : 'cloud.php';
+    assert.equal(call.url, `http://app.ige8.net/${path}`);
     if (call.command === 'DO_LOGIN') return ok({ Code: 1, UserInfo: { UserId: 23 } }, [fixtureCookie]);
-    if (call.httpsOnly) throw new Error('connection unavailable');
-    assert.equal(call.url, 'http://app.ige8.net/cloud.php');
-    assert.deepEqual({ Cookie: call.headers.Cookie, UserId: call.params.UserId }, guest);
-    return ok({ Count: 0, List: [] });
+    throw new Error('connection unavailable');
   });
-  assert.deepEqual(pilot.run('charts', {}), { charts: [] });
-  assert.deepEqual(pilot.calls.map(call => call.httpsOnly), [true, false]);
+  const prepare = () => pilot.run('prepare', { trackId: fixtureTrack.SongNumber });
+  assert.throws(() => pilot.run('charts', {}), /connection unavailable/);
+  assert.equal(pilot.calls.length, 1);
   assert.equal(pilot.calls[0].timeoutMs, 1500);
-  assert.throws(() => pilot.run('prepare', { trackId: fixtureTrack.SongNumber }), /unavailable/);
-  assert.equal(pilot.calls.length, 3);
+  assert.throws(prepare, /connection unavailable/);
+  assert.equal(pilot.calls.length, 2);
   pilot.settings('login', { account: 'fixture-user', password: fixturePassword });
-  assert.throws(() => pilot.search('sample'), /unavailable/);
+  assert.throws(() => pilot.search('sample'), /connection unavailable/);
+  assert.equal(pilot.calls.length, 4);
+  assert.throws(prepare, /connection unavailable/);
   assert.equal(pilot.calls.length, 5);
-  assert.equal(pilot.calls.at(-1).httpsOnly, true);
 });
 
 test('only the public SDK is needed to sign the plugin and its local catalog', () => {
@@ -418,7 +452,7 @@ test('fixed variants cannot be steered into the other directory mode', () => {
 
 test('publication requires a complete same-tag same-signer release set, not QA artifacts', () => {
   const key = generateKeyPair();
-  const config = { ...require('../release.json'), fingerprint: key.fingerprint };
+  const config = { ...require('@wusing-ktv/song-source-sdk/market.cjs').config(require('node:path').join(__dirname, '..')), fingerprint: key.fingerprint };
   const tag = 'v1.0.0';
   const version = releaseVersion(tag);
   const files = Object.entries(config.assets).map(([name, variant]) => {
